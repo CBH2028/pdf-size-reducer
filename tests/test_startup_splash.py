@@ -43,6 +43,21 @@ def test_qt_startup_splash_is_visibly_animated(app) -> None:
     app.processEvents()
 
 
+def test_animation_catches_up_after_a_delayed_frame(app) -> None:
+    import qt_app
+
+    splash = qt_app.AnimatedStartupSplash()
+    splash.show()
+    app.processEvents()
+    splash._timer.stop()
+    time.sleep(.08)
+    splash._advance()
+    assert splash._phase >= 4
+    splash.close()
+    splash.deleteLater()
+    app.processEvents()
+
+
 def test_splash_handoff_shows_main_window_and_stops_timer(app) -> None:
     import qt_app
     from PySide6.QtWidgets import QWidget
@@ -53,10 +68,12 @@ def test_splash_handoff_shows_main_window_and_stops_timer(app) -> None:
     app.processEvents()
     assert splash._timer.isActive()
     splash.finish(target)
+    finished = []
+    splash._fade.finished.connect(lambda: finished.append(not splash._timer.isActive()))
     app.processEvents()
     assert target.isVisible()
-    assert not splash.isVisible()
-    assert not splash._timer.isActive()
+    _wait(app, .3)
+    assert finished == [True]
     target.close()
     target.deleteLater()
     app.processEvents()

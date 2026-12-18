@@ -11,11 +11,12 @@ from PySide6.QtGui import QColor, QDrag, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QGraphicsScene,
     QGraphicsView, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListWidget,
-    QListWidgetItem, QMessageBox, QPushButton, QSplitter, QSpinBox,
+    QListWidgetItem, QMenu, QMessageBox, QPushButton, QScrollArea, QSplitter, QSpinBox,
     QStackedWidget, QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from compressor import CompressionError, format_bytes, get_pdf_source_state
+from dialog_window import configure_window, fit_initial_window
 from merge_ui import MergeInputInfo, suggest_merge_output
 from pdf_composer import CompositionPlan, MAX_OUTPUT_PAGES, PageRef, parse_pages, walk
 from qt_dispatch import GuiJobReceiver
@@ -59,6 +60,25 @@ class PageGrid(QListWidget):
         drag = QDrag(self)
         drag.setMimeData(mime)
         drag.exec(Qt.DropAction.CopyAction)
+
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        if item is None:
+            return
+        index = item.data(ROLE)
+        ref = self.browser.ref_at(index)
+        menu = QMenu(self)
+        if self.browser.output_mode:
+            leaves = [node for node in walk(self.browser.owner.plan.root) if node.page]
+            if index >= len(leaves):
+                return
+            uid = leaves[index].uid
+            menu.addAction("增强扫描页…", lambda: self.browser.owner.enhance_composition_page(uid=uid))
+            if ref.enhancement:
+                menu.addAction("恢复原页面", lambda: self.browser.owner.restore_composition_page(uid))
+        else:
+            menu.addAction("增强此页并加入成品…", lambda: self.browser.owner.enhance_composition_page(ref=ref))
+        menu.exec(event.globalPos())
 
 
 class PageBrowser(QWidget):
@@ -331,6 +351,16 @@ class CompositionTree(QTreeWidget):
         else:
             super().keyPressEvent(event)
 
+    def contextMenuEvent(self, event):
+        item = self.itemAt(event.pos())
+        node = self.owner.plan.find(item.data(0, ROLE)) if item else None
+        if node and node.page:
+            menu = QMenu(self)
+            menu.addAction("增强扫描页…", lambda: self.owner.enhance_composition_page(uid=node.uid))
+            if node.page.enhancement:
+                menu.addAction("恢复原页面", lambda: self.owner.restore_composition_page(node.uid))
+            menu.exec(event.globalPos())
+
 
 class PageCanvas(QGraphicsView):
     def __init__(self):
@@ -357,6 +387,7 @@ class PageCanvas(QGraphicsView):
 class ComposerDialog(QDialog):
     def __init__(self, parent, initial_paths, protected_paths, inspect_factory, render_factory, quick_merge_factory=None):
         super().__init__(parent)
+        configure_window(self)
         self.session = uuid4().hex
         self.plan = CompositionPlan()
         self.inspect_factory, self.render_factory = inspect_factory, render_factory
@@ -374,7 +405,7 @@ class ComposerDialog(QDialog):
         self.preview_generation = 0
         self.setWindowTitle("组合 PDF · 拖动页面即可")
         self.resize(1220, 820)
-        self.setMinimumSize(900, 620)
+        self.setMinimumSize(560, 420)
         self.setAcceptDrops(True)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(16, 14, 16, 14)
@@ -397,7 +428,12 @@ class ComposerDialog(QDialog):
         hint.setWordWrap(True)
         root.addWidget(hint)
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        root.addWidget(splitter, 1)
+        splitter_scroll = QScrollArea()
+        splitter_scroll.setWidgetResizable(True)
+        splitter_scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        splitter_scroll.setMinimumSize(0, 100)
+        splitter_scroll.setWidget(splitter)
+        root.addWidget(splitter_scroll, 1)
 
         left = QWidget()
         left_layout = QVBoxLayout(left)
@@ -497,9 +533,9 @@ class ComposerDialog(QDialog):
         self.setStyleSheet("""
             QTreeWidget, QListWidget { background: #FFFFFF; border: 1px solid #E4E5EC; border-radius: 10px; }
             QTreeWidget::item { padding: 5px 2px; }
-            QTreeWidget::item:selected, QListWidget::item:selected { background: #E7E4FF; color: #222238; }
-            QPushButton#composeSaveButton { background: #635BFF; color: white; padding: 10px 24px; border: none; }
-            QPushButton#composeSaveButton:disabled { background: #CBC9E2; }
+            QTreeWidget::item:selected, QListWidget::item:selected { background: #E5F1FF; color: #1D1D1F; }
+            QPushButton#composeSaveButton { background: #007AFF; color: white; padding: 10px 24px; border: none; }
+            QPushButton#composeSaveButton:disabled { background: #C4D7EE; }
         """)
         self.simple = SimpleCompositionView(self)
         self.stack.addWidget(self.simple)
@@ -523,11 +559,14 @@ class ComposerDialog(QDialog):
     def is_advanced(self):
         return self.stack.currentWidget() is self.advanced_page
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        fit_initial_window(self)
+
     def set_advanced(self, enabled):
         self.stack.setCurrentWidget(self.advanced_page if enabled else self.simple)
         self.mode_button.setText("返回普通组合" if enabled else "高级组合")
         self.quick_button.setVisible(enabled and self.quick_merge_factory is not None)
-        self.setMinimumSize(1100 if enabled else 900, 700 if enabled else 620)
         self.schedule_thumbnails()
 
     def open_quick_merge(self):
@@ -813,6 +852,37 @@ class ComposerDialog(QDialog):
         self.plan.undo()
         self.refresh_tree()
 
+    def enhance_composition_page(self, uid=None, ref=None):
+        if uid is not None:
+            node = self.plan.find(uid)
+            ref = node.page if node else None
+        if ref is None:
+            return
+        info = self.infos.get(ref.source)
+        if not info or info.error or not info.state:
+            self.tell("请先完成该 PDF 的检查。")
+            return
+        from page_enhance_ui import PageEnhancementDialog
+        dialog = PageEnhancementDialog(ref, info.state, self)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            settings = dialog.settings()
+            if uid is None:
+                enhanced = PageRef(ref.source, ref.index, settings)
+                self.insert_pages([enhanced], target=("root", len(self.plan.root.children)))
+            else:
+                self.plan.enhance_page(uid, settings)
+                self.refresh_tree([uid])
+                self.tell("已增强选中页面；可右键恢复原页面或按 Ctrl+Z 撤销。")
+        finally:
+            dialog.deleteLater()
+
+    def restore_composition_page(self, uid):
+        self.plan.enhance_page(uid, None)
+        self.refresh_tree([uid])
+        self.tell("已恢复原页面；可按 Ctrl+Z 撤销。")
+
     def redo(self):
         self.plan.redo()
         self.refresh_tree()
@@ -840,7 +910,7 @@ class ComposerDialog(QDialog):
                 parent.addChild(item)
             if node.page:
                 self.ref_items.setdefault(node.page, []).append(item)
-                item.setText(0, f"原第 {node.page.index + 1} 页 · {node.page.source.name}")
+                item.setText(0, f"原第 {node.page.index + 1} 页 · {node.page.source.name}" + (" · 已增强" if node.page.enhancement else ""))
                 page_offset += 1
                 item.setText(1, str(page_offset))
                 item.setIcon(0, self.thumbnail_icon(node.page))
@@ -1171,10 +1241,15 @@ def smoke_test(dialog_factory, worker_factory, app_style, screenshot=None, simpl
                 def drag_pages(source, indices, position):
                     view = dialog.simple.output
                     if position < view.pages.count:
+                        view.scrollTo(view.pages.index(position))
+                        app.processEvents()
                         rect = view.visualRect(view.pages.index(position))
                         point = QPoint(rect.left() + 8, rect.center().y())
                     else:
-                        point = QPoint(8, view.viewport().height() - 8)
+                        view.scrollToBottom()
+                        app.processEvents()
+                        rect = view.visualRect(view.pages.index(view.pages.count - 1))
+                        point = QPoint(rect.right() - 8, rect.center().y())
                     mime = QMimeData()
                     mime.setData(PAGE_MIME, json.dumps({"session": dialog.session, "kind": "pages",
                                                        "pages": [[str(source), i] for i in indices]}).encode())
@@ -1187,7 +1262,10 @@ def smoke_test(dialog_factory, worker_factory, app_style, screenshot=None, simpl
                 mime.setData(PAGE_MIME, json.dumps({"session": dialog.session, "kind": "nodes",
                                                    "nodes": [before[0][0]]}).encode())
                 view = dialog.simple.output
-                dispatch_drop(view, mime, QPoint(8, view.viewport().height() - 8), Qt.DropAction.MoveAction)
+                view.scrollToBottom()
+                app.processEvents()
+                rect = view.visualRect(view.pages.index(view.pages.count - 1))
+                dispatch_drop(view, mime, QPoint(rect.right() - 8, rect.center().y()), Qt.DropAction.MoveAction)
                 assert view.pages.entries == before[1:] + before[:1]
                 dialog.undo()
                 assert view.pages.entries == before

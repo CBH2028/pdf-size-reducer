@@ -4,12 +4,16 @@ from __future__ import annotations
 from collections import OrderedDict
 from copy import deepcopy
 from dataclasses import dataclass, field
+from io import BytesIO
 from pathlib import Path
 import re
 import tempfile
 from uuid import uuid4
 
 import pymupdf as fitz
+from PIL import Image
+
+from scan_enhance import enhance_image
 
 from compressor import (
     CompressionError, MergeResult, _atomic_install, _check_cancel,
@@ -21,9 +25,17 @@ MAX_DEPTH = 12
 
 
 @dataclass(frozen=True)
+class PageEnhancement:
+    mode: str = "color"
+    strength: int = 100
+    dpi: int = 250
+
+
+@dataclass(frozen=True)
 class PageRef:
     source: Path
     index: int
+    enhancement: PageEnhancement | None = None
 
 
 @dataclass
@@ -192,6 +204,13 @@ class CompositionPlan:
         if title:
             self._change(lambda: setattr(node, "title", title))
 
+    def enhance_page(self, uid, settings):
+        node = self.find(uid)
+        if node is None or node.page is None:
+            raise CompressionError("请选择成品中的一页。")
+        page = node.page
+        self._change(lambda: setattr(node, "page", PageRef(page.source, page.index, settings)))
+
     def undo(self):
         if self.history:
             self.future.append(self.root)
@@ -224,12 +243,20 @@ def parse_pages(text, count):
 
 def compose_pdf(pages, output_path, expected_source_states=None, bookmarks=None,
                 progress_callback=None, cancel_event=None):
-    """Copy selected original pages, never rasterize; install only a validated PDF."""
+    """Copy pages, applying explicit enhancement only to selected pages."""
     if not pages or len(pages) > MAX_OUTPUT_PAGES:
         raise CompressionError(f"合成结果必须包含 1 到 {MAX_OUTPUT_PAGES:,} 页。")
     if any(not isinstance(page, PageRef) or type(page.index) is not int or page.index < 0 for page in pages):
         raise CompressionError("合成树包含无效页码。")
-    pages = [PageRef(Path(page.source).expanduser().resolve(), page.index) for page in pages]
+    for page in pages:
+        if page.enhancement is not None and (
+            not isinstance(page.enhancement, PageEnhancement)
+            or page.enhancement.mode not in {"color", "gray", "bw"}
+            or not 0 <= page.enhancement.strength <= 100
+            or page.enhancement.dpi not in (150, 200, 250, 300)
+        ):
+            raise CompressionError("页面增强参数无效。")
+    pages = [PageRef(Path(page.source).expanduser().resolve(), page.index, page.enhancement) for page in pages]
     sources = tuple(dict.fromkeys(page.source for page in pages))
     destination = Path(output_path).expanduser().resolve()
     if destination in sources or destination.suffix.lower() != ".pdf":
@@ -307,6 +334,10 @@ def compose_pdf(pages, output_path, expected_source_states=None, bookmarks=None,
                                           links=False, annots=True, widgets=True)
                         offset = end
                     for output_index, ref in enumerate(pages):
+                        if ref.enhancement:
+                            report(65 + round(20 * output_index / len(pages)), f"增强扫描页：{output_index + 1}/{len(pages)}")
+                            _install_enhanced_page(merged, output_index, document(ref.source), ref)
+                            _check_cancel(cancel_event)
                         report(65 + round(20 * output_index / len(pages)), f"保留链接：{output_index + 1}/{len(pages)}")
                         source = document(ref.source)
                         source_page = source[ref.index]
@@ -363,7 +394,42 @@ def render_page_png(ref, state, max_side=250):
         if longest <= 0:
             raise CompressionError("页面尺寸无效。")
         pixmap = page.get_pixmap(matrix=fitz.Matrix(max_side / longest, max_side / longest), alpha=False)
-        data = pixmap.tobytes("png")
+        if ref.enhancement:
+            image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+            image = enhance_image(image, ref.enhancement.mode, ref.enhancement.strength)
+            buffer = BytesIO()
+            image.save(buffer, "PNG")
+            data = buffer.getvalue()
+        else:
+            data = pixmap.tobytes("png")
     if get_pdf_source_state(ref.source) != state:
         raise CompressionError("渲染期间源 PDF 已变化，请重新检查。")
     return data
+
+
+def _install_enhanced_page(output, output_index, source, ref):
+    """Rasterize just the chosen page and leave other page objects untouched."""
+    settings = ref.enhancement
+    if settings is None:
+        return
+    original = source[ref.index]
+    scale = settings.dpi / 72
+    if original.rect.width * original.rect.height * scale * scale > 60_000_000:
+        raise CompressionError("所选页尺寸过大，请降低增强分辨率。")
+    pixmap = original.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csRGB, alpha=False, annots=True)
+    image = Image.frombytes("RGB", (pixmap.width, pixmap.height), pixmap.samples)
+    image = enhance_image(image, settings.mode, settings.strength)
+    encoded = BytesIO()
+    # Preserve pure paper white and fine colored strokes without JPEG ringing.
+    image.save(encoded, "PNG", optimize=True)
+    page = output[output_index]
+    content = output.get_new_xref()
+    output.update_object(content, "<<>>")
+    output.update_stream(content, b"")
+    page.set_contents(content)
+    for annotation in list(page.annots() or ()):
+        page.delete_annot(annotation)
+    for widget in list(page.widgets() or ()):
+        page.delete_widget(widget)
+    target = page.rect * page.derotation_matrix
+    page.insert_image(target, stream=encoded.getvalue(), keep_proportion=True, rotate=page.rotation)

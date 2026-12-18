@@ -62,12 +62,19 @@ class NoCompressibleImagesError(CompressionError):
 class TargetTooSmallError(CompressionError):
     """Raised when even the lowest-quality PDF is larger than the target."""
 
-    def __init__(self, target_bytes: int, minimum_bytes: int) -> None:
+    def __init__(
+        self, target_bytes: int, minimum_bytes: int, *, protected_images: bool = False
+    ) -> None:
         self.target_bytes = target_bytes
         self.minimum_bytes = minimum_bytes
         super().__init__(
-            "在保持页面文字和图内小字符可读（Figure 不低于 180 DPI）的前提下，"
-            f"当前文件最小约为 {format_bytes(minimum_bytes)}。"
+            "已尝试进一步降低所选图像的分辨率和画质，"
+            f"本次尝试得到的最小文件约为 {format_bytes(minimum_bytes)}，仍超过目标。"
+            "PDF 结构、文字及未选择内容也会占用空间。"
+            + (
+                "部分透明图像或印章为避免黑底已保留原样；可适当提高目标大小。"
+                if protected_images else ""
+            )
         )
 
 
@@ -309,6 +316,15 @@ def _vector_dpi(score: float) -> int:
     return round(180 + (720 - 180) * score / 100)
 
 
+def _extended_quality_profile(score: float) -> tuple[float, int, int]:
+    """Explore below the usual quality range down to a one-pixel image."""
+    fraction = max(0.0, min(100.0, score)) / 100.0
+    # DPI 0 is a sentinel for a single-pixel Figure; positive scores retain
+    # whole-number DPI values so the quality search can refine progressively.
+    dpi = 0 if fraction == 0 else round(1 + 179 * fraction)
+    return 0.25 * fraction, round(1 + 44 * fraction), dpi
+
+
 def _planner_profiles(step: int = 40) -> tuple[tuple[int, float, int, int], ...]:
     """Return the shared quality ladder used by the one-shot planner."""
     step = max(1, min(QUALITY_STEPS, step))
@@ -378,6 +394,51 @@ def _collect_images(
             if occurrences[xref] and occurrences[xref].issubset(allowed_pages)
         }
     return images
+
+
+def _image_requires_original(document: fitz.Document, xref: int, smask: int) -> bool:
+    """Keep image types whose transparency cannot safely be reconstructed.
+
+    In particular, a soft mask with /Matte describes preblended color samples.
+    Decoding and re-encoding it as an ordinary PNG can turn translucent stamps
+    into opaque black images. Explicit masks and stencil images also carry PDF
+    painting semantics which an independent bitmap replacement cannot preserve.
+    """
+    try:
+        for key in ("Mask", "ImageMask", "SMaskInData"):
+            kind, value = document.xref_get_key(xref, key)
+            if kind == "null":
+                continue
+            if key == "ImageMask" and value == "false":
+                continue
+            if key == "SMaskInData" and value == "0":
+                continue
+            return True
+        if smask > 0:
+            kind, _value = document.xref_get_key(smask, "Matte")
+            if kind != "null":
+                return True
+        return False
+    except (RuntimeError, ValueError):
+        return True
+
+
+def _protected_image_rects(document: fitz.Document) -> dict[int, list[fitz.Rect]]:
+    """Find protected images so Figure replacement cannot remove them either."""
+    protected: dict[int, list[fitz.Rect]] = {}
+    for page_number in range(document.page_count):
+        page = document[page_number]
+        for image in page.get_images(full=True):
+            xref, smask = int(image[0]), int(image[1])
+            if xref <= 0 or not _image_requires_original(document, xref, smask):
+                continue
+            try:
+                rectangles = page.get_image_rects(xref)
+                protected.setdefault(page_number, []).extend(rectangles or [page.rect])
+            except (RuntimeError, ValueError):
+                # If placement is unknown, protect the complete page.
+                protected.setdefault(page_number, []).append(page.rect)
+    return protected
 
 
 def _collect_vector_pages(
@@ -1060,6 +1121,30 @@ def _pixmap_to_image(
     return image
 
 
+def _encode_pixmap(pixmap: fitz.Pixmap, jpeg_quality: int) -> bytes:
+    if pixmap.alpha:
+        return pixmap.tobytes("png")
+    jpeg = pixmap.tobytes("jpg", jpg_quality=max(1, min(100, jpeg_quality)))
+    if pixmap.width * pixmap.height <= 1024:
+        png = pixmap.tobytes("png")
+        if len(png) < len(jpeg):
+            return png
+    return jpeg
+
+
+def _encode_opaque_graphic(image: Image.Image, jpeg_quality: int) -> bytes:
+    buffer = BytesIO()
+    image.save(buffer, format="JPEG", quality=max(1, min(100, jpeg_quality)), subsampling=2, optimize=True)
+    jpeg = buffer.getvalue()
+    if image.width * image.height <= 1024:
+        buffer = BytesIO()
+        image.save(buffer, format="PNG", optimize=True)
+        png = buffer.getvalue()
+        if len(png) < len(jpeg):
+            return png
+    return jpeg
+
+
 def _render_vector_layer(
     document: fitz.Document,
     page_number: int,
@@ -1090,7 +1175,7 @@ def _render_vector_layer(
             text=fitz.PDF_REDACT_TEXT_REMOVE,
         )
 
-        scale = dpi / 72.0
+        scale = max(1, dpi) / 72.0
         pixmap = layer_page.get_pixmap(
             matrix=fitz.Matrix(scale, scale),
             colorspace=fitz.csRGB,
@@ -1098,9 +1183,14 @@ def _render_vector_layer(
             annots=False,
         )
         image = _pixmap_to_image(pixmap)
+        if dpi <= 0:
+            image = image.resize((1, 1), Image.Resampling.LANCZOS)
+            return _encode_opaque_graphic(image, jpeg_quality), document[page_number].rect
         white_background = Image.new("RGB", image.size, "white")
         content_box = ImageChops.difference(image, white_background).getbbox()
         if content_box is None:
+            if dpi <= 1:
+                return _encode_opaque_graphic(image, jpeg_quality), document[page_number].rect
             return None
 
         # Retain antialiased edge pixels around the detected drawing bounds.
@@ -1113,14 +1203,7 @@ def _render_vector_layer(
         )
 
         cropped = image.crop(content_box)
-        buffer = BytesIO()
-        cropped.save(
-            buffer,
-            format="JPEG",
-            quality=max(35, min(100, jpeg_quality)),
-            subsampling=2,
-            optimize=True,
-        )
+        encoded = _encode_opaque_graphic(cropped, jpeg_quality)
         page_rect = document[page_number].rect
         target_rect = fitz.Rect(
             page_rect.x0 + content_box[0] / scale,
@@ -1128,7 +1211,7 @@ def _render_vector_layer(
             page_rect.x0 + content_box[2] / scale,
             page_rect.y0 + content_box[3] / scale,
         )
-        return buffer.getvalue(), target_rect
+        return encoded, target_rect
     finally:
         layer_document.close()
 
@@ -1145,7 +1228,7 @@ def _render_figure_region(
     clip = fitz.Rect(rectangle) & page.rect
     if clip.is_empty or clip.width < 1 or clip.height < 1:
         raise CompressionError("论文 Figure 的识别区域无效。")
-    scale = max(24, dpi) / 72.0
+    scale = max(1, dpi) / 72.0
     pixmap = page.get_pixmap(
         matrix=fitz.Matrix(scale, scale),
         clip=clip,
@@ -1154,18 +1237,9 @@ def _render_figure_region(
         annots=False,
     )
     image = _pixmap_to_image(pixmap)
-    buffer = BytesIO()
-    image.save(
-        buffer,
-        format="JPEG",
-        quality=max(35, min(100, jpeg_quality)),
-        # PowerPoint's PDF export uses high-resolution 4:2:0 JPEGs. This spends
-        # far more of the file budget on glyph pixels while keeping color data
-        # compact, which is markedly clearer for scientific plots.
-        subsampling=2,
-        optimize=True,
-    )
-    return buffer.getvalue(), clip
+    if dpi <= 0:
+        image = image.resize((1, 1), Image.Resampling.LANCZOS)
+    return _encode_opaque_graphic(image, jpeg_quality), clip
 
 
 def render_asset_image_from_document(
@@ -1476,6 +1550,10 @@ def _prefetch_native_figure_renders(
     Figures are replaced. A page containing one of those images stays on the
     Python path so the rendered Figure can never observe stale source pixels.
     """
+    if vector_dpi < 24 or jpeg_quality < 35:
+        # Existing native workers accept only the normal range. Python can
+        # continue below it without changing the native protocol or binaries.
+        return False
     if native_session is None or (
         native_stats is not None and native_stats.get("disabled")
     ):
@@ -1560,6 +1638,10 @@ def _prepare_planned_image_assets(
         for xref, (page_number, smask) in sorted(image_locations.items()):
             _check_cancel(cancel_event)
             try:
+                if _image_requires_original(document, xref, smask):
+                    raise PlannerUnavailable(
+                        f"Image xref {xref} requires its original mask."
+                    )
                 base = _image_pixmap(document, xref, smask)
                 if (
                     base.colorspace is None
@@ -1578,13 +1660,7 @@ def _prepare_planned_image_assets(
                         if width == base.width and height == base.height
                         else fitz.Pixmap(base, width, height)
                     )
-                    payload = (
-                        pixmap.tobytes("png")
-                        if pixmap.alpha
-                        else pixmap.tobytes(
-                            "jpg", jpg_quality=jpeg_quality
-                        )
-                    )
+                    payload = _encode_pixmap(pixmap, jpeg_quality)
                     variants.append(
                         PlannedVariant(
                             score,
@@ -2215,6 +2291,8 @@ def _compress_candidate(
         ):
             _check_cancel(cancel_event)
             try:
+                if _image_requires_original(output, xref, smask):
+                    continue
                 pixmap = _image_pixmap(output, xref, smask)
                 if pixmap.colorspace is None or pixmap.width < 2 or pixmap.height < 2:
                     continue
@@ -2226,12 +2304,7 @@ def _compress_candidate(
 
                 # PNG is used only when transparency must be retained. Opaque
                 # color and grayscale images use lossy JPEG compression.
-                if pixmap.alpha:
-                    image_bytes = pixmap.tobytes("png")
-                else:
-                    image_bytes = pixmap.tobytes(
-                        "jpg", jpg_quality=jpeg_quality
-                    )
+                image_bytes = _encode_pixmap(pixmap, jpeg_quality)
                 output[page_number].replace_image(xref, stream=image_bytes)
                 processed_images += 1
             except Exception:
@@ -2327,8 +2400,9 @@ def _compress_candidate(
                 _notify(
                     progress_callback,
                     overall,
-                    f"正在压缩完整论文 Figure：{vector_dpi} DPI"
-                    f"（第 {figure_number}/{figure_count} 张）",
+                    "正在压缩完整论文 Figure："
+                    + ("最低 1 像素" if vector_dpi == 0 else f"{vector_dpi} DPI")
+                    + f"（第 {figure_number}/{figure_count} 张）",
                 )
 
             for vector_number, page_number in enumerate(vector_pages, start=1):
@@ -2814,6 +2888,17 @@ def compress_pdf(
             else:
                 image_locations = all_image_locations
 
+            protected_rects = _protected_image_rects(source)
+            protected_images = any(
+                _image_requires_original(source, xref, smask)
+                for xref, (_page_number, smask) in image_locations.items()
+            )
+            image_locations = {
+                xref: location
+                for xref, location in image_locations.items()
+                if not _image_requires_original(source, xref, location[1])
+            }
+
             all_vector_pages: list[int] = []
             if compress_vectors:
                 allowed_vector_pages = (
@@ -2839,7 +2924,32 @@ def compress_pdf(
                 else {}
             )
 
+            # A Figure can contain a protected image even when it is not a
+            # standalone selection. Redaction removes all intersecting images,
+            # so leave those regions intact instead of flattening the stamp.
+            for page_number, rectangles in list(figure_regions.items()):
+                safe_rectangles = [
+                    rect for rect in rectangles
+                    if not any(
+                        fitz.Rect(rect).intersects(protected)
+                        for protected in protected_rects.get(page_number, ())
+                    )
+                ]
+                protected_images |= len(safe_rectangles) != len(rectangles)
+                if safe_rectangles:
+                    figure_regions[page_number] = safe_rectangles
+                else:
+                    del figure_regions[page_number]
+
+            if protected_images:
+                _notify(progress_callback, 4, "已保留特殊透明图像或印章，避免压缩后出现黑底。")
+
             if not image_locations and not vector_pages and not figure_regions:
+                if protected_images:
+                    raise NoCompressibleImagesError(
+                        "所选图像或 Figure 含特殊透明蒙版，为避免印章或图片变黑已保留原样。"
+                        "无损优化未达到目标，请提高目标大小或选择其他图像。"
+                    )
                 if (
                     selected_image_xrefs is not None
                     or selected_vector_pages is not None
@@ -2913,10 +3023,14 @@ def compress_pdf(
                     ):
                         native_session = None
                         native_stats["disabled"] = 1
+                except TargetTooSmallError:
+                    # The native planner's lowest profile is a quality preset,
+                    # not a hard limit. Continue with the broader search below.
+                    planned_result = None
                 if planned_result is not None:
                     return planned_result
             candidates: dict[
-                tuple[bool, int], tuple[Path, int, int, int, int]
+                tuple[bool, bool, int], tuple[Path, int, int, int, int]
             ] = {}
             parameter_candidates: dict[
                 tuple[bool, int, int, int, int],
@@ -2979,14 +3093,17 @@ def compress_pdf(
                 return result
 
             def render(
-                score: int, include_vectors: bool
+                score: int, include_vectors: bool, extended: bool = False
             ) -> tuple[Path, int, int, int, int]:
-                key = (include_vectors, score)
+                key = (include_vectors, extended, score)
                 if key in candidates:
                     return candidates[key]
                 quality_score = score * 100 / QUALITY_STEPS
-                image_scale, quality = _quality_profile(quality_score)
-                dpi = _vector_dpi(quality_score)
+                if extended:
+                    image_scale, quality, dpi = _extended_quality_profile(quality_score)
+                else:
+                    image_scale, quality = _quality_profile(quality_score)
+                    dpi = _vector_dpi(quality_score)
                 result = render_parameters(
                     image_scale, quality, dpi, include_vectors
                 )
@@ -2994,13 +3111,13 @@ def compress_pdf(
                 return result
 
             def search_stage(
-                include_vectors: bool,
+                include_vectors: bool, extended: bool = False,
             ) -> tuple[
                 tuple[int, Path, int, int, int, int] | None,
                 tuple[Path, int, int, int, int],
             ]:
                 """Find the highest feasible quality for one compression stage."""
-                low_result = render(0, include_vectors)
+                low_result = render(0, include_vectors, extended)
                 (
                     low_path,
                     low_size,
@@ -3011,7 +3128,7 @@ def compress_pdf(
                 if low_images + low_vectors + low_figures == 0 or low_size > target_bytes:
                     return None, low_result
 
-                high_result = render(QUALITY_STEPS, include_vectors)
+                high_result = render(QUALITY_STEPS, include_vectors, extended)
                 (
                     high_path,
                     high_size,
@@ -3071,7 +3188,7 @@ def compress_pdf(
                         middle_images,
                         middle_vectors,
                         middle_figures,
-                    ) = render(middle, include_vectors)
+                    ) = render(middle, include_vectors, extended)
                     if middle_size <= target_bytes:
                         low = middle
                         low_bound_size = middle_size
@@ -3089,14 +3206,14 @@ def compress_pdf(
 
                 feasible = [
                     (score, path, size, images, vectors, figures)
-                    for (stage_vectors, score), (
+                    for (stage_vectors, stage_extended, score), (
                         path,
                         size,
                         images,
                         vectors,
                         figures,
                     ) in candidates.items()
-                    if stage_vectors == include_vectors and size <= target_bytes
+                    if stage_vectors == include_vectors and stage_extended == extended and size <= target_bytes
                 ]
                 if feasible:
                     best = max(feasible, key=lambda item: (item[0], item[2]))
@@ -3104,6 +3221,7 @@ def compress_pdf(
 
             best_result: tuple[int, Path, int, int, int, int] | None = None
             minimum_results: list[tuple[Path, int, int, int, int]] = []
+            extended = False
 
             if image_locations:
                 best_result, image_minimum = search_stage(False)
@@ -3112,6 +3230,16 @@ def compress_pdf(
             if best_result is None and (vector_pages or figure_regions):
                 best_result, combined_minimum = search_stage(True)
                 minimum_results.append(combined_minimum)
+
+            if best_result is None:
+                extended = True
+                _notify(progress_callback, 5, "正在继续搜索更低的图像分辨率和画质…")
+                if image_locations:
+                    best_result, image_minimum = search_stage(False, extended=True)
+                    minimum_results.append(image_minimum)
+                if best_result is None and (vector_pages or figure_regions):
+                    best_result, combined_minimum = search_stage(True, extended=True)
+                    minimum_results.append(combined_minimum)
 
             if best_result is None:
                 processed_any = any(
@@ -3124,7 +3252,7 @@ def compress_pdf(
                         "为保证文字和页面结构，相关对象已保持原样。"
                     )
                 minimum_size = min(result[1] for result in minimum_results)
-                raise TargetTooSmallError(target_bytes, minimum_size)
+                raise TargetTooSmallError(target_bytes, minimum_size, protected_images=protected_images)
 
             (
                 best_score,
@@ -3137,18 +3265,20 @@ def compress_pdf(
 
             _check_cancel(cancel_event)
             quality_score = best_score * 100 / QUALITY_STEPS
-            image_scale, quality = _quality_profile(quality_score)
-            profile_dpi = _vector_dpi(quality_score)
+            if extended:
+                image_scale, quality, profile_dpi = _extended_quality_profile(quality_score)
+            else:
+                image_scale, quality = _quality_profile(quality_score)
+                profile_dpi = _vector_dpi(quality_score)
             include_best_vectors = bool(best_vectors or best_figures)
             final_figure_dpi_boost_count = 0
-            target_tolerance = max(1024, target_bytes // 10_000)
+            target_tolerance = max(8, target_bytes // 10_000)
 
             # JPEG quality is integer-valued. Raising it by one for every
             # selected Figure can add tens or hundreds of kilobytes at once.
             # Keep the best feasible JPEG quality fixed and use a separate,
             # smooth resolution search to spend the remaining byte budget on
             # real detail instead of leaving a large unexplained size gap.
-            resolution_at_maximum = False
             maximum_dpi = 900 if include_best_vectors else profile_dpi
             can_refine_resolution = (
                 image_scale < 1.0 or profile_dpi < maximum_dpi
@@ -3195,7 +3325,6 @@ def compress_pdf(
                     ) = high_result
                     image_scale = high_scale
                     profile_dpi = high_dpi
-                    resolution_at_maximum = True
                 else:
                     for _refinement in range(12):
                         _check_cancel(cancel_event)
@@ -3380,11 +3509,11 @@ def compress_pdf(
                             high_step = middle_step
                             high_size = middle_size
 
-            # If even maximum useful resolution remains below the target,
-            # spend the remaining budget on JPEG quality up to 100.
+            # Once resolution is chosen, spend any remaining budget on JPEG
+            # quality too; an extra quality step can fit even when the next
+            # resolution step does not.
             if (
-                resolution_at_maximum
-                and best_size < target_bytes
+                best_size < target_bytes
                 and quality < 100
             ):
                 low_quality = quality

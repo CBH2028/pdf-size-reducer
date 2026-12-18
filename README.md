@@ -165,7 +165,7 @@ Merging is a page-combination operation: document-level attachments, PDF portfol
 - Standalone bitmaps are encoded into compact resolution and JPEG-quality ladders.
 - The C++ worker rasterizes each selected complete Figure once at 720 DPI, derives its lower-DPI variants from that master, and leaves recognizable text in an upper PDF text layer.
 - A global rate-distortion planner allocates the available bytes across all selected assets, then normally assembles only two complete candidate PDFs.
-- If the target would require going below the 180 DPI clarity floor, the app reports the smallest safe result instead of silently producing unreadable content.
+- If the usual quality range cannot meet the target, the app continues searching at lower image resolutions and quality, and chooses the best feasible candidate it finds. PDF structure, retained text, unselected content, and protected images can make very small targets impossible; in that case it reports the smallest size tried.
 
 Text editing, automatic text-region editing and text insertion remain removed. Page selection, insertion and omission now belong to the new-document composition workflow; they do not edit the original PDFs. Figure discovery and selection remain available for compression.
 

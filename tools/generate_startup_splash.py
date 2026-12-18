@@ -43,7 +43,7 @@ def generate_startup_splash(destination: str | Path) -> Path:
     destination = Path(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     width, height = WIDTH * SCALE, HEIGHT * SCALE
-    image = Image.new("RGB", (width, height), "#F8F7FF")
+    image = Image.new("RGB", (width, height), "#F8FAFD")
     pixels = image.load()
     for y in range(height):
         vertical = y / max(1, height - 1)
@@ -51,9 +51,9 @@ def generate_startup_splash(destination: str | Path) -> Path:
             horizontal = x / max(1, width - 1)
             blend = (horizontal + vertical) / 2
             pixels[x, y] = (
-                round(252 - 14 * blend),
-                round(252 - 13 * blend),
-                round(255 - 1 * blend),
+                round(255 - 15 * blend),
+                round(255 - 10 * blend),
+                round(255 - 3 * blend),
             )
 
     draw = ImageDraw.Draw(image, "RGBA")
@@ -61,33 +61,33 @@ def generate_startup_splash(destination: str | Path) -> Path:
     draw.rounded_rectangle(
         tuple(value * SCALE for value in (18, 22, 702, 404)),
         radius=30 * SCALE,
-        fill=(35, 26, 91, 34),
+        fill=(29, 29, 31, 24),
     )
     draw.rounded_rectangle(
         card,
         radius=30 * SCALE,
-        fill=(250, 249, 255, 250),
-        outline=(225, 222, 255, 255),
+        fill=(250, 251, 253, 250),
+        outline=(223, 229, 237, 255),
         width=1 * SCALE,
     )
 
     cx, cy = 360 * SCALE, 126 * SCALE
     draw.ellipse(
         (cx - 56 * SCALE, cy - 56 * SCALE, cx + 56 * SCALE, cy + 56 * SCALE),
-        outline=(99, 91, 255, 38),
+        outline=(0, 122, 255, 30),
         width=8 * SCALE,
     )
     draw.rounded_rectangle(
         (cx - 35 * SCALE, cy - 35 * SCALE, cx + 35 * SCALE, cy + 35 * SCALE),
         radius=20 * SCALE,
-        fill=(99, 91, 255, 255),
+        fill=(0, 122, 255, 255),
     )
     draw.rounded_rectangle(
         (cx - 15 * SCALE, cy - 22 * SCALE, cx + 16 * SCALE, cy + 23 * SCALE),
         radius=5 * SCALE,
         fill=(255, 255, 255, 250),
     )
-    line_color = (99, 91, 255, 215)
+    line_color = (0, 122, 255, 215)
     for offset, line_width in ((-7, 20), (1, 20), (9, 13)):
         draw.rounded_rectangle(
             (
@@ -117,12 +117,12 @@ def generate_startup_splash(destination: str | Path) -> Path:
     draw.rounded_rectangle(
         tuple(value * SCALE for value in (90, 302, 630, 308)),
         radius=3 * SCALE,
-        fill=(226, 224, 239, 255),
+        fill=(229, 233, 239, 255),
     )
     draw.rounded_rectangle(
         tuple(value * SCALE for value in (90, 302, 230, 308)),
         radius=3 * SCALE,
-        fill=(99, 91, 255, 230),
+        fill=(0, 122, 255, 220),
     )
     _centered(
         draw,

@@ -72,6 +72,7 @@ from PySide6.QtWidgets import (
     QSpacerItem,
     QStyle,
     QStyleOptionButton,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -95,6 +96,7 @@ from compressor import (
     _atomic_install,
 )
 from native_worker import find_native_worker
+from dialog_window import fit_initial_window
 from process_jobs import WorkerJob, gated_worker
 from merge_ui import MergeDialog, inspect_merge_input
 from pdf_composer import compose_pdf, render_page_png
@@ -109,9 +111,9 @@ from graphics_export import (
 
 
 APP_NAME = "PDF 定容压缩工具"
-APP_VERSION = "3.14.0"
-ACCENT = "#635BFF"
-ACCENT_HOVER = "#5149E8"
+APP_VERSION = "3.14.0+scan"
+ACCENT = "#007AFF"
+ACCENT_HOVER = "#0069DB"
 TEXT = "#18181B"
 MUTED = "#71717A"
 BACKGROUND = "#F3F4F8"
@@ -720,6 +722,51 @@ QGraphicsView {{
 }}
 """
 
+# A restrained desktop surface: content and controls remain visually distinct.
+APP_STYLE += f"""
+QMainWindow, QWidget#root {{ background: #F5F5F7; }}
+QFrame#topBar {{ background: #FAFAFB; border-bottom: 1px solid #DCDCE0; }}
+QLabel#appTitle {{ font-size: 17px; font-weight: 650; color: #1D1D1F; }}
+QLabel#appSubtitle {{ font-size: 10px; color: #6E6E73; }}
+QFrame#privacyPill {{ background: transparent; border: none; }}
+QLabel#privacyText {{ color: #6E6E73; font-size: 10px; font-weight: 500; }}
+QLabel#privacyDot {{ color: #34A853; }}
+QFrame[card="true"] {{ background: #FFFFFF; border: 1px solid #E2E2E5; border-radius: 12px; }}
+QFrame#previewPanel {{ background: #FFFFFF; border: 1px solid #DCDCE0; border-radius: 12px; }}
+QLabel#stepBadge {{ min-width: 22px; max-width: 22px; min-height: 22px; max-height: 22px; color: #0069DB; background: #E8F2FF; border: none; border-radius: 11px; font-size: 9px; font-weight: 700; }}
+QLabel#cardTitle {{ font-size: 12px; font-weight: 650; color: #1D1D1F; }}
+QLabel#fieldValue {{ background: transparent; border: none; padding: 2px 0; color: #6E6E73; font-size: 11px; }}
+QLabel#selectionInfo {{ background: transparent; border: none; padding: 2px 0; color: #6E6E73; font-size: 10px; font-weight: 500; }}
+QLabel#safetyNote {{ background: transparent; border: none; padding: 3px 0; color: #6E6E73; font-size: 10px; }}
+QPushButton {{ background: #FFFFFF; color: #1D1D1F; border: 1px solid #D0D0D5; border-radius: 7px; min-height: 30px; font-size: 11px; font-weight: 500; }}
+QPushButton:hover {{ background: #F4F4F6; border-color: #B9BAC0; }}
+QPushButton:pressed {{ background: #E8E8ED; }}
+QPushButton:focus {{ border: 2px solid #007AFF; }}
+QPushButton[quiet="true"] {{ background: #FFFFFF; border: 1px solid #D0D0D5; border-radius: 7px; font-size: 10px; }}
+QPushButton#primaryButton {{ background: #007AFF; border: 1px solid #0071E8; border-radius: 8px; min-height: 38px; color: white; font-size: 12px; font-weight: 650; }}
+QPushButton#primaryButton:hover {{ background: #0069DB; }}
+QPushButton#primaryButton:disabled {{ background: #C4D7EE; border-color: #C4D7EE; color: #FFFFFF; }}
+QLineEdit, QComboBox {{ background: #FFFFFF; border: 1px solid #CFCFD4; border-radius: 7px; min-height: 34px; font-size: 11px; font-weight: 500; }}
+QLineEdit:focus, QComboBox:focus {{ border: 2px solid #007AFF; }}
+QProgressBar::chunk {{ background: #007AFF; border-radius: 3px; }}
+QFrame#segmentedControl {{ background: #ECECEF; border: none; border-radius: 8px; }}
+QPushButton[segment="true"] {{ background: transparent; border: none; border-radius: 6px; font-size: 10px; }}
+QPushButton[segment="true"]:hover {{ background: #FFFFFF; color: #007AFF; }}
+QLabel#countPill {{ color: #6E6E73; background: #F2F2F4; border: none; border-radius: 8px; font-size: 10px; }}
+QFrame[assetCard="true"] {{ background: #FFFFFF; border: 1px solid #E1E1E5; border-radius: 10px; }}
+QFrame[assetCard="true"]:hover {{ border: 1px solid #A9CAEF; }}
+QLabel#previewImage {{ background: #F5F5F7; border: 1px solid #EAEAED; border-radius: 8px; }}
+QLabel#typePill, QLabel#sizePill {{ background: #EDF4FC; border: none; color: #0069DB; font-size: 9px; }}
+QFrame#emptyState {{ background: transparent; border: none; }}
+QLabel#emptyEyebrow {{ color: #6E6E73; font-size: 10px; font-weight: 600; }}
+QLabel#emptyTitle {{ color: #1D1D1F; font-size: 18px; font-weight: 650; }}
+QLabel#emptyDropPill {{ background: #F2F2F4; border: none; color: #6E6E73; font-size: 10px; font-weight: 500; }}
+QTabWidget#responsiveTabs::pane {{ border: none; }}
+QTabWidget#responsiveTabs QTabBar::tab {{ background: #E8E8ED; border: none; padding: 7px 16px; color: #6E6E73; }}
+QTabWidget#responsiveTabs QTabBar::tab:selected {{ background: #FFFFFF; color: #1D1D1F; }}
+QDialog {{ background: #F5F5F7; }}
+"""
+
 
 def make_app_icon() -> QIcon:
     pixmap = QPixmap(64, 64)
@@ -769,10 +816,13 @@ class AnimatedStartupSplash(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
         self.setFixedSize(self.WIDTH, self.HEIGHT)
+        self._scale_factor = 1.0
         self.setWindowTitle(f"{APP_NAME} 正在启动")
         self.status_text = "正在初始化界面"
         self._icon_pixmap = make_app_icon().pixmap(70, 70)
         self._phase = 0
+        self._clock = QElapsedTimer()
+        self._fade = None
         self._timer = QTimer(self)
         self._timer.setInterval(16)
         self._timer.timeout.connect(self._advance)
@@ -781,10 +831,13 @@ class AnimatedStartupSplash(QWidget):
         screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
         if screen is not None:
             available = screen.availableGeometry()
+            self._scale_factor = min(1.0, available.width() / self.WIDTH, available.height() / self.HEIGHT)
+            self.setFixedSize(max(1, int(self.WIDTH * self._scale_factor)), max(1, int(self.HEIGHT * self._scale_factor)))
             self.move(
                 available.center().x() - self.width() // 2,
                 available.center().y() - self.height() // 2,
             )
+        self._clock.start()
         self._timer.start()
         super().showEvent(event)
 
@@ -797,51 +850,98 @@ class AnimatedStartupSplash(QWidget):
         self.update()
 
     def finish(self, window: QWidget) -> None:
-        self._timer.stop()
         window.show()
         window.raise_()
         window.activateWindow()
-        self.close()
-        self.deleteLater()
+        self._fade = QPropertyAnimation(self, b"windowOpacity", self)
+        self._fade.setDuration(200)
+        self._fade.setStartValue(self.windowOpacity())
+        self._fade.setEndValue(0.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._fade.finished.connect(self.close)
+        self._fade.finished.connect(self.deleteLater)
+        self._fade.start()
 
     def _advance(self) -> None:
-        self._phase = (self._phase + 1) % 720
+        # Elapsed time keeps the motion steady even when a frame is delayed.
+        self._phase = self._clock.elapsed() // 16
         self.update()
 
     def paintEvent(self, _event) -> None:  # type: ignore[no-untyped-def]
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.scale(self._scale_factor, self._scale_factor)
 
         shadow = QRectF(18, 22, self.WIDTH - 36, self.HEIGHT - 38)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(22, 18, 62, 42))
+        painter.setBrush(QColor(29, 29, 31, 24))
         painter.drawRoundedRect(shadow.translated(0, 7), 30, 30)
 
         card = QRectF(18, 15, self.WIDTH - 36, self.HEIGHT - 38)
         background = QLinearGradient(card.topLeft(), card.bottomRight())
-        background.setColorAt(0.0, QColor("#FCFCFF"))
-        background.setColorAt(0.52, QColor("#F7F6FF"))
-        background.setColorAt(1.0, QColor("#EEEFFF"))
+        background.setColorAt(0.0, QColor("#FFFFFF"))
+        background.setColorAt(0.52, QColor("#FAFBFD"))
+        background.setColorAt(1.0, QColor("#F0F5FC"))
         painter.setBrush(background)
-        painter.setPen(QPen(QColor("#E4E1FF"), 1))
+        painter.setPen(QPen(QColor("#DFE5ED"), 1))
         painter.drawRoundedRect(card, 30, 30)
 
-        pulse = 52 + 5 * (0.5 + 0.5 * math.sin(self._phase / 17))
-        center = QPoint(self.WIDTH // 2, 126)
-        painter.setPen(QPen(QColor(99, 91, 255, 34), 10))
-        painter.drawEllipse(center, round(pulse), round(pulse))
-        painter.setPen(QPen(QColor(99, 91, 255, 26), 2))
-        painter.drawEllipse(center, round(pulse + 12), round(pulse + 12))
+        # The mark opens into three sheets and folds back into the app icon.
+        # A cosine curve keeps velocity continuous at both ends of each cycle.
+        seconds = self._phase * 0.016
+        spread = (1.0 - math.cos(seconds * 2 * math.pi / 1.8)) / 2
+        center_x, center_y = self.WIDTH / 2, 119
+        halo = QRadialGradient(center_x, center_y, 122)
+        halo.setColorAt(0, QColor(0, 122, 255, 30))
+        halo.setColorAt(0.6, QColor(63, 149, 255, 12))
+        halo.setColorAt(1, QColor(0, 122, 255, 0))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(halo)
+        painter.drawEllipse(QRectF(center_x - 125, center_y - 100, 250, 200))
 
-        arc_pen = QPen(QColor(99, 91, 255, 230), 5)
-        arc_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-        painter.setPen(arc_pen)
-        painter.drawArc(
-            QRectF(center.x() - 51, center.y() - 51, 102, 102),
-            -self._phase * 8 * 16,
-            92 * 16,
-        )
-        painter.drawPixmap(center.x() - 35, center.y() - 35, self._icon_pixmap)
+        painter.setBrush(QColor(32, 74, 132, round(14 + 10 * spread)))
+        painter.drawEllipse(QRectF(center_x - 48 - 35 * spread, 175, 96 + 70 * spread, 10))
+
+        for direction in (-1, 1, 0):
+            painter.save()
+            painter.setOpacity(spread ** .55)
+            x = center_x + direction * 68 * spread
+            y = center_y + abs(direction) * 6 * spread
+            painter.translate(x, y)
+            painter.rotate(direction * 26 * spread)
+            width, height = 59 + 12 * spread, 70 + 18 * spread
+            sheet = QRectF(-width / 2, -height / 2, width, height)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(25, 70, 130, 30))
+            painter.drawRoundedRect(sheet.translated(0, 4), 9, 9)
+            paper = QLinearGradient(sheet.topLeft(), sheet.bottomRight())
+            paper.setColorAt(0, QColor("#FFFFFF"))
+            paper.setColorAt(1, QColor("#E7F2FF") if direction else QColor("#F6FAFF"))
+            painter.setBrush(paper)
+            painter.setPen(QPen(QColor("#AFCFF4"), 1.2))
+            painter.drawRoundedRect(sheet, 9, 9)
+            ink = QPen(QColor(0, 122, 255, 160 if direction == 0 else 105), 2.8)
+            ink.setCapStyle(Qt.PenCapStyle.RoundCap)
+            painter.setPen(ink)
+            for offset, length in ((-10, 28), (0, 28), (10, 18)):
+                painter.drawLine(QPoint(-15, offset), QPoint(-15 + length, offset))
+            painter.restore()
+
+        painter.save()
+        painter.setOpacity((1.0 - spread) ** 1.4)
+        icon_size = 70 + 12 * spread
+        painter.drawPixmap(QRectF(center_x - icon_size / 2, center_y - icon_size / 2, icon_size, icon_size),
+                           self._icon_pixmap, QRectF(self._icon_pixmap.rect()))
+        painter.restore()
+
+        for index in range(6):
+            angle = seconds * 1.5 + index * math.pi / 3
+            radius = 55 + 52 * spread
+            x = center_x + math.cos(angle) * radius
+            y = center_y + math.sin(angle) * radius * .48
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(0, 122, 255, round(110 * spread)))
+            painter.drawEllipse(QRectF(x - 2, y - 2, 4, 4))
 
         painter.setPen(QColor("#19191F"))
         title_font = QFont("Segoe UI Variable")
@@ -866,15 +966,15 @@ class AnimatedStartupSplash(QWidget):
 
         track = QRectF(91, 302, self.WIDTH - 182, 6)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#E2E0EF"))
+        painter.setBrush(QColor("#E5E9EF"))
         painter.drawRoundedRect(track, 3, 3)
         shimmer_width = 120
         travel = track.width() + shimmer_width
-        shimmer_x = track.x() - shimmer_width + (self._phase * 4.5) % travel
+        shimmer_x = track.x() - shimmer_width + (self._phase * 3.5) % travel
         shimmer = QLinearGradient(shimmer_x, 0, shimmer_x + shimmer_width, 0)
-        shimmer.setColorAt(0.0, QColor(99, 91, 255, 0))
-        shimmer.setColorAt(0.5, QColor(99, 91, 255, 240))
-        shimmer.setColorAt(1.0, QColor(99, 91, 255, 0))
+        shimmer.setColorAt(0.0, QColor(0, 122, 255, 0))
+        shimmer.setColorAt(0.5, QColor(0, 122, 255, 220))
+        shimmer.setColorAt(1.0, QColor(0, 122, 255, 0))
         painter.save()
         painter.setClipRect(track)
         painter.setBrush(shimmer)
@@ -884,7 +984,7 @@ class AnimatedStartupSplash(QWidget):
         painter.restore()
 
         dots = "." * ((self._phase // 16) % 4)
-        painter.setPen(QColor("#655EE0"))
+        painter.setPen(QColor("#0069DB"))
         status_font = QFont("Microsoft YaHei UI")
         status_font.setPixelSize(12)
         status_font.setWeight(QFont.Weight.Medium)
@@ -908,6 +1008,8 @@ class AnimatedStartupSplash(QWidget):
 
 
 def add_shadow(widget: QWidget, blur: int = 24, y_offset: int = 6) -> None:
+    if widget.property("card") or widget.objectName() == "emptyState":
+        return
     shadow = QGraphicsDropShadowEffect(widget)
     shadow.setBlurRadius(blur)
     shadow.setOffset(0, y_offset)
@@ -966,7 +1068,7 @@ class PremiumButton(QPushButton):
         self._shadow = QGraphicsDropShadowEffect(self)
         self._shadow.setBlurRadius(18)
         self._shadow.setOffset(0, 6)
-        self._shadow.setColor(QColor(76, 67, 212, 62))
+        self._shadow.setColor(QColor(0, 0, 0, 0))
         self.setGraphicsEffect(self._shadow)
         self._glow_animation = QPropertyAnimation(
             self._shadow, b"blurRadius", self
@@ -2596,7 +2698,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowIcon(make_app_icon())
         self.resize(1400, 880)
-        self.setMinimumSize(1120, 720)
+        self.setMinimumSize(900, 600)
         self.setAcceptDrops(True)
 
         self.input_path: Path | None = None
@@ -2629,6 +2731,37 @@ class MainWindow(QMainWindow):
         self._asset_population_generation = 0
 
         self._build_ui()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        fit_initial_window(self)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not hasattr(self, "_responsive_tabs"):
+            return
+        narrow = event.size().width() < 850
+        if narrow == self._using_responsive_tabs:
+            return
+        self._using_responsive_tabs = narrow
+        if narrow:
+            self._body_layout.removeWidget(self._sidebar_shell)
+            self._body_layout.removeWidget(self._preview_panel)
+            self._sidebar_shell.setMinimumWidth(0)
+            self._sidebar_shell.setMaximumWidth(16777215)
+            self._responsive_tabs.addTab(self._sidebar_shell, "压缩设置")
+            self._responsive_tabs.addTab(self._preview_panel, "图片预览")
+            self._body_layout.addWidget(self._responsive_tabs, 1)
+            self._responsive_tabs.show()
+        else:
+            self._responsive_tabs.removeTab(1)
+            self._responsive_tabs.removeTab(0)
+            self._responsive_tabs.hide()
+            self._sidebar_shell.setFixedWidth(340)
+            self._body_layout.addWidget(self._sidebar_shell)
+            self._body_layout.addWidget(self._preview_panel, 1)
+            self._sidebar_shell.show()
+            self._preview_panel.show()
 
     def _card(self) -> QFrame:
         frame = QFrame()
@@ -2667,14 +2800,14 @@ class MainWindow(QMainWindow):
 
         top_bar = QFrame()
         top_bar.setObjectName("topBar")
-        top_bar.setFixedHeight(82)
+        top_bar.setFixedHeight(68)
         top_layout = QHBoxLayout(top_bar)
         top_layout.setContentsMargins(24, 10, 24, 10)
         top_layout.setSpacing(13)
 
         icon_label = QLabel()
-        icon_label.setPixmap(make_app_icon().pixmap(46, 46))
-        icon_label.setFixedSize(48, 48)
+        icon_label.setPixmap(make_app_icon().pixmap(38, 38))
+        icon_label.setFixedSize(40, 40)
         top_layout.addWidget(icon_label)
         brand = QVBoxLayout()
         brand.setSpacing(1)
@@ -2686,6 +2819,7 @@ class MainWindow(QMainWindow):
         brand.addWidget(subtitle)
         top_layout.addLayout(brand)
         top_layout.addStretch(1)
+
 
         privacy = QFrame()
         privacy.setObjectName("privacyPill")
@@ -2699,20 +2833,17 @@ class MainWindow(QMainWindow):
         privacy_layout.addWidget(privacy_dot)
         privacy_layout.addWidget(privacy_text)
         top_layout.addWidget(privacy)
-        version = QLabel(f"VERSION {APP_VERSION}")
-        version.setObjectName("versionPill")
-        top_layout.addWidget(version)
         outer.addWidget(top_bar)
 
         body = QWidget()
         body_layout = QHBoxLayout(body)
-        body_layout.setContentsMargins(22, 20, 22, 22)
-        body_layout.setSpacing(20)
+        body_layout.setContentsMargins(18, 16, 18, 18)
+        body_layout.setSpacing(16)
         outer.addWidget(body, 1)
 
         sidebar_shell = QWidget()
         sidebar_shell.setObjectName("sidebarShell")
-        sidebar_shell.setFixedWidth(380)
+        sidebar_shell.setFixedWidth(340)
         sidebar_shell_layout = QVBoxLayout(sidebar_shell)
         sidebar_shell_layout.setContentsMargins(0, 0, 0, 0)
         sidebar_shell_layout.setSpacing(10)
@@ -2743,16 +2874,16 @@ class MainWindow(QMainWindow):
         file_layout = QVBoxLayout(file_card)
         file_layout.setContentsMargins(17, 15, 17, 16)
         file_layout.setSpacing(11)
-        self.file_button = QPushButton("浏览…")
+        self.file_button = QPushButton("选择 PDF")
         self.file_button.clicked.connect(self.choose_input)
         file_layout.addLayout(
-            self._step_header("01", "选择或合并 PDF", self.file_button)
+            self._step_header("01", "选择要压缩的 PDF", self.file_button)
         )
-        self.input_info = QLabel("拖入文件，或点击右上角浏览")
+        self.input_info = QLabel("拖入 PDF，或点击“选择 PDF”")
         self.input_info.setObjectName("fieldValue")
         self.input_info.setWordWrap(True)
         file_layout.addWidget(self.input_info)
-        self.merge_button = QPushButton("组合 PDF · 拖动页面即可")
+        self.merge_button = QPushButton("组合或替换 PDF 页面…")
         self.merge_button.setProperty("quiet", True)
         self.merge_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.merge_button.clicked.connect(lambda: self.open_merge_dialog())
@@ -2765,7 +2896,6 @@ class MainWindow(QMainWindow):
         )
         self.export_graphics_button.setEnabled(False)
         self.export_graphics_button.clicked.connect(lambda: self.export_all_graphics())
-        file_layout.addWidget(self.export_graphics_button)
         sidebar_layout.addWidget(file_card)
 
         target_card = self._card()
@@ -2790,10 +2920,14 @@ class MainWindow(QMainWindow):
         target_hint.setProperty("secondary", True)
         target_hint.setWordWrap(True)
         target_layout.addWidget(target_hint)
-        self.selection_info = QLabel("选择文件后可在右侧预览并勾选 Figure")
+        self.selection_info = QLabel("选择文件后，在右侧勾选需要压缩的图片")
         self.selection_info.setObjectName("selectionInfo")
         self.selection_info.setWordWrap(True)
         target_layout.addWidget(self.selection_info)
+        self.start_button = PremiumButton("开始压缩")
+        self.start_button.clicked.connect(self.start_compression)
+        self.start_button.setEnabled(False)
+        target_layout.addWidget(self.start_button)
         sidebar_layout.addWidget(target_card)
 
         output_card = self._card()
@@ -2816,8 +2950,8 @@ class MainWindow(QMainWindow):
         status_card = self._card()
         add_shadow(status_card, 22, 4)
         status_layout = QVBoxLayout(status_card)
-        status_layout.setContentsMargins(17, 14, 17, 15)
-        status_layout.setSpacing(10)
+        status_layout.setContentsMargins(13, 9, 13, 9)
+        status_layout.setSpacing(5)
         status_row = QHBoxLayout()
         status_row.setSpacing(7)
         self.status_indicator = StatusIndicator()
@@ -2835,10 +2969,6 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self.result_label)
         action_dock_layout.addWidget(status_card)
 
-        self.start_button = PremiumButton("开始智能压缩   →")
-        self.start_button.clicked.connect(self.start_compression)
-        self.start_button.setEnabled(False)
-        action_dock_layout.addWidget(self.start_button)
         action_row = QHBoxLayout()
         action_row.setSpacing(9)
         self.cancel_button = QPushButton("取消任务")
@@ -2854,7 +2984,7 @@ class MainWindow(QMainWindow):
         action_row.addWidget(self.cancel_button)
         action_row.addWidget(self.open_button)
         action_dock_layout.addLayout(action_row)
-        safety = QLabel("✓ 本地处理  ·  原 PDF 不变  ·  未勾选内容保持原样")
+        safety = QLabel("原 PDF 不变 · 未勾选内容保持原样")
         safety.setObjectName("safetyNote")
         safety.setAlignment(Qt.AlignmentFlag.AlignCenter)
         safety.setWordWrap(True)
@@ -2867,6 +2997,12 @@ class MainWindow(QMainWindow):
         preview_layout.setContentsMargins(0, 0, 0, 0)
         preview_layout.setSpacing(0)
         body_layout.addWidget(preview_panel, 1)
+        self._body_layout = body_layout
+        self._sidebar_shell = sidebar_shell
+        self._preview_panel = preview_panel
+        self._responsive_tabs = QTabWidget()
+        self._responsive_tabs.setObjectName("responsiveTabs")
+        self._using_responsive_tabs = False
 
         preview_header = QWidget()
         preview_header_layout = QVBoxLayout(preview_header)
@@ -2875,9 +3011,9 @@ class MainWindow(QMainWindow):
         title_row = QHBoxLayout()
         preview_title_box = QVBoxLayout()
         preview_title_box.setSpacing(2)
-        preview_title = QLabel("可视化选择")
+        preview_title = QLabel("选择需要压缩的图片")
         preview_title.setProperty("title", True)
-        preview_subtitle = QLabel("预览完整 Figure，按占用决定哪些内容需要缩减")
+        preview_subtitle = QLabel("勾选要缩减的图片；未勾选的内容保持原样")
         preview_subtitle.setProperty("secondary", True)
         preview_title_box.addWidget(preview_title)
         preview_title_box.addWidget(preview_subtitle)
@@ -2895,8 +3031,8 @@ class MainWindow(QMainWindow):
         segment_layout.setContentsMargins(3, 3, 3, 3)
         segment_layout.setSpacing(2)
         self.all_button = QPushButton("全选")
-        self.none_button = QPushButton("全不选")
-        self.figures_button = QPushButton("仅选 Figure")
+        self.none_button = QPushButton("清空选择")
+        self.figures_button = QPushButton("仅选论文插图")
         for button in (
             self.all_button,
             self.none_button,
@@ -2911,13 +3047,23 @@ class MainWindow(QMainWindow):
         )
         segment_layout.addWidget(self.all_button)
         segment_layout.addWidget(self.none_button)
-        segment_layout.addWidget(self.figures_button)
         controls.addWidget(segmented)
         controls.addStretch(1)
-        preview_tip = QLabel("点击缩略图可打开高清全景  ↗")
-        preview_tip.setProperty("secondary", True)
-        controls.addWidget(preview_tip)
+        self.more_tools_button = QPushButton("更多：插图筛选 / 导出")
+        self.more_tools_button.setProperty("quiet", True)
+        self.more_tools_button.setCheckable(True)
+        controls.addWidget(self.more_tools_button)
         preview_header_layout.addLayout(controls)
+        self.more_tools = QWidget()
+        more_layout = QHBoxLayout(self.more_tools)
+        more_layout.setContentsMargins(0, 0, 0, 0)
+        self.figures_button.setProperty("quiet", True)
+        more_layout.addWidget(self.figures_button)
+        more_layout.addWidget(self.export_graphics_button)
+        more_layout.addStretch(1)
+        self.more_tools.setVisible(False)
+        self.more_tools_button.toggled.connect(self.more_tools.setVisible)
+        preview_header_layout.addWidget(self.more_tools)
         preview_layout.addWidget(preview_header)
 
         divider = QFrame()
@@ -2932,7 +3078,7 @@ class MainWindow(QMainWindow):
         )
         self.preview_container = QWidget()
         self.preview_container.setObjectName("previewCanvas")
-        self.preview_container.setStyleSheet("background: #F7F8FB;")
+        self.preview_container.setStyleSheet("background: #F8F8FA;")
         self.preview_grid = QGridLayout(self.preview_container)
         self.preview_grid.setContentsMargins(16, 16, 16, 18)
         self.preview_grid.setHorizontalSpacing(14)
@@ -2942,7 +3088,7 @@ class MainWindow(QMainWindow):
         self.preview_scroll.setWidget(self.preview_container)
         preview_layout.addWidget(self.preview_scroll, 1)
 
-        self._show_empty_state("选择 PDF 后将在这里显示 Figure")
+        self._show_empty_state("选择 PDF 后，在这里预览图片")
         self._set_asset_controls_enabled(False)
 
     def _show_empty_state(self, message: str) -> None:
@@ -2963,7 +3109,7 @@ class MainWindow(QMainWindow):
         icon.setPixmap(make_app_icon().pixmap(72, 72))
         icon.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_layout.addWidget(icon)
-        eyebrow = QLabel("LOCAL · PRIVATE · PRECISE")
+        eyebrow = QLabel("第一步：选择要压缩的 PDF")
         eyebrow.setObjectName("emptyEyebrow")
         eyebrow.setAlignment(Qt.AlignmentFlag.AlignCenter)
         empty_layout.addWidget(eyebrow)
@@ -3426,7 +3572,7 @@ class MainWindow(QMainWindow):
         self.file_button.setEnabled(True)
         self.merge_button.setEnabled(True)
         self.export_graphics_button.setEnabled(False)
-        self.file_button.setText("浏览…")
+        self.file_button.setText("选择 PDF")
         self.assets = []
         self.input_source_state = None
         self.selected_asset_keys.clear()
@@ -3446,7 +3592,7 @@ class MainWindow(QMainWindow):
         self.file_button.setEnabled(True)
         self.merge_button.setEnabled(True)
         self.export_graphics_button.setEnabled(False)
-        self.file_button.setText("浏览…")
+        self.file_button.setText("选择 PDF")
         self.assets = []
         self.input_source_state = None
         self.selected_asset_keys.clear()
@@ -3537,7 +3683,7 @@ class MainWindow(QMainWindow):
         self.assets_loading = False
         self.file_button.setEnabled(True)
         self.merge_button.setEnabled(True)
-        self.file_button.setText("浏览…")
+        self.file_button.setText("选择 PDF")
         self.start_button.setEnabled(True)
         self._update_selection_info()
         self._update_export_graphics_button()
@@ -3704,8 +3850,8 @@ class MainWindow(QMainWindow):
             raise ValueError("目标大小必须大于 0。")
         multiplier = 1024**2 if self.unit_combo.currentText() == "MB" else 1024
         size = int(value * multiplier)
-        if size < 1024:
-            raise ValueError("目标大小不能小于 1 KB。")
+        if size < 1:
+            raise ValueError("目标大小至少需要 1 字节。")
         return size
 
     def start_compression(self) -> None:
@@ -3814,20 +3960,23 @@ class MainWindow(QMainWindow):
         self.status_indicator.set_state("success")
         self.last_output = result.output_path
         self.open_button.setEnabled(True)
+        vector_resolution = (
+            "最低 1 像素" if result.vector_dpi == 0 else f"最高 {result.vector_dpi} DPI"
+        )
         if result.method == "images":
             method = (
                 f"{result.images_processed} 张位图 · "
-                f"保留 {result.image_scale:.0%} 分辨率"
+                + ("最低 1 像素" if result.image_scale == 0 else f"保留 {result.image_scale:.0%} 分辨率")
             )
         elif result.method == "vectors":
             method = (
                 f"{result.figures_processed} 张 Figure · "
-                f"最高 {result.vector_dpi} DPI"
+                f"{vector_resolution}"
             )
         elif result.method == "images_vectors":
             method = (
                 f"{result.figures_processed} 张 Figure + "
-                f"{result.images_processed} 张位图 · 最高 {result.vector_dpi} DPI"
+                f"{result.images_processed} 张位图 · {vector_resolution}"
             )
         elif result.method == "lossless":
             method = "无损结构优化"
@@ -4136,6 +4285,38 @@ def _startup_self_test() -> int:
     return 0 if animated else 32
 
 
+def _compression_range_self_test() -> int:
+    """Exercise targets below the former image-quality floor in frozen builds."""
+    import random
+    from io import BytesIO
+    import pymupdf as fitz
+    from PIL import Image
+    from compressor import _collect_images, _compress_candidate
+
+    with tempfile.TemporaryDirectory(prefix="pdf-quality-range-") as directory:
+        root = Path(directory)
+        source, normal, minimum, output = (root / name for name in ("source.pdf", "normal.pdf", "minimum.pdf", "output.pdf"))
+        rng = random.Random(23)
+        image = Image.frombytes("RGB", (500, 500), rng.randbytes(500 * 500 * 3))
+        buffer = BytesIO()
+        image.save(buffer, "PNG")
+        with fitz.open() as document:
+            page = document.new_page(width=300, height=300)
+            page.insert_image(page.rect, stream=buffer.getvalue())
+            page.insert_text((10, 20), "Keep text")
+            document.save(source)
+        with fitz.open(source) as document:
+            locations = _collect_images(document)
+        _compress_candidate(source, normal, locations, [], {}, False, .25, 45, 180, 1, 1, None, None)
+        _compress_candidate(source, minimum, locations, [], {}, False, 0, 1, 0, 1, 1, None, None)
+        target = (normal.stat().st_size + minimum.stat().st_size) // 2
+        if not minimum.stat().st_size < target < normal.stat().st_size:
+            return 41
+        result = compress_pdf(source, output, target, compress_vectors=False)
+        with fitz.open(output) as document:
+            return 0 if output.stat().st_size <= target and result.image_scale < .25 and "Keep text" in document[0].get_text() else 42
+
+
 def main() -> None:
     if "--startup-self-test" in sys.argv:
         raise SystemExit(_startup_self_test())
@@ -4147,6 +4328,11 @@ def main() -> None:
         raise SystemExit(_workflow_self_test())
     if "--graphics-export-self-test" in sys.argv:
         raise SystemExit(_graphics_export_self_test())
+    if "--page-enhancement-self-test" in sys.argv:
+        from page_enhance_ui import smoke_test
+        raise SystemExit(smoke_test())
+    if "--compression-range-self-test" in sys.argv:
+        raise SystemExit(_compression_range_self_test())
     if "--merge-ui-self-test" in sys.argv:
         from merge_ui import smoke_test
         raise SystemExit(smoke_test(PDFMergeDialog, MergeWorker, APP_STYLE))
@@ -4173,8 +4359,6 @@ def main() -> None:
     app.setStyleSheet(APP_STYLE)
     startup_splash = AnimatedStartupSplash()
     startup_splash.set_status("正在加载本地处理引擎")
-    startup_timer = QElapsedTimer()
-    startup_timer.start()
     startup_splash.show()
     app.processEvents()
     _update_bootloader_splash("Opening the application interface...")
@@ -4200,10 +4384,12 @@ def main() -> None:
                 0, lambda selected=launch_pdf: window._load_input(selected)
             )
 
-    # Avoid a jarring one-frame flash on fast machines, without adding delay
-    # when initialization itself already took longer than the handoff window.
-    remaining = max(0, 900 - startup_timer.elapsed())
-    QTimer.singleShot(remaining, reveal_window)
+    # Start a complete unfold-and-fold cycle once initialization is finished;
+    # synchronous setup must not skip the animation's opening frames.
+    startup_splash._clock.restart()
+    startup_splash._phase = 0
+    startup_splash.update()
+    QTimer.singleShot(1800, reveal_window)
     sys.exit(app.exec())
 
 

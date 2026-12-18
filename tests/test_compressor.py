@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import random
 import stat
 import threading
 from pathlib import Path
@@ -213,6 +214,146 @@ def test_existing_alpha_channel_does_not_get_a_second_mask(
 
     assert result is pixmap
     assert len(calls) == 1
+
+
+def make_matte_stamp_pdf(path: Path, *, with_photo: bool = True) -> None:
+    """A preblended scanned stamp with a PDF soft-mask /Matte entry."""
+    document = fitz.open()
+    page = document.new_page(width=400, height=200)
+    if with_photo:
+        rng = random.Random(2026)
+        photo = Image.frombytes("RGB", (256, 256), rng.randbytes(256 * 256 * 3))
+        buffer = io.BytesIO()
+        photo.save(buffer, format="PNG")
+        page.insert_image(fitz.Rect(0, 0, 200, 200), stream=buffer.getvalue())
+    stamp = Image.new("RGBA", (50, 50), (0, 0, 0, 128))
+    buffer = io.BytesIO()
+    stamp.save(buffer, format="PNG")
+    xref = page.insert_image(fitz.Rect(200, 0, 400, 200), stream=buffer.getvalue())
+    smask = next(image[1] for image in page.get_images() if image[0] == xref)
+    document.xref_set_key(smask, "Matte", "[1 1 1]")
+    # Samples are preblended against white: red center on a gray background.
+    pixels = bytearray((127, 127, 127) * 2500)
+    for y in range(15, 35):
+        for x in range(15, 35):
+            offset = (y * 50 + x) * 3
+            pixels[offset:offset + 3] = bytes((255, 127, 127))
+    document.update_stream(xref, bytes(pixels))
+    document.save(path)
+    document.close()
+
+
+def test_compression_preserves_matte_stamp_and_compresses_other_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "scanned.pdf"
+    output = tmp_path / "compressed.pdf"
+    make_matte_stamp_pdf(source)
+    monkeypatch.setenv("PDF_SIZE_REDUCER_DISABLE_PLANNER", "1")
+    with fitz.open(source) as document:
+        images = compressor._collect_images(document)
+        protected = [xref for xref, (_, smask) in images.items()
+                     if compressor._image_requires_original(document, xref, smask)]
+        assert len(protected) == 1
+        before = document[0].get_pixmap().pixel(220, 20)
+        before_center = document[0].get_pixmap().pixel(300, 100)
+
+    result = compress_pdf(source, output, 80_000, compress_vectors=False)
+
+    assert result.method == "images"
+    assert output.stat().st_size <= 80_000
+    with fitz.open(output) as document:
+        pixmap = document[0].get_pixmap()
+        assert pixmap.pixel(220, 20) == before
+        assert pixmap.pixel(300, 100) == before_center
+        stamp_xref, stamp_smask = next(
+            (image[0], image[1]) for image in document[0].get_images()
+            if image[2:4] == (50, 50)
+        )
+        assert document.xref_get_key(stamp_smask, "Matte")[0] == "array"
+        assert compressor._image_requires_original(document, stamp_xref, stamp_smask)
+
+
+def test_planned_image_assembly_preserves_matte_stamp(tmp_path: Path) -> None:
+    source = tmp_path / "scanned.pdf"
+    output = tmp_path / "planned.pdf"
+    make_matte_stamp_pdf(source)
+    with fitz.open(source) as document:
+        locations = compressor._collect_images(document)
+        protected = {
+            xref: location for xref, location in locations.items()
+            if compressor._image_requires_original(document, xref, location[1])
+        }
+        safe = {xref: value for xref, value in locations.items() if xref not in protected}
+        before = document[0].get_pixmap().pixel(220, 20)
+    with pytest.raises(compressor.PlannerUnavailable):
+        compressor._prepare_planned_image_assets(
+            source, protected, ((0, 0.5, 60, 180),), None
+        )
+    assets = compressor._prepare_planned_image_assets(
+        source, safe, ((0, 0.5, 60, 180),), None
+    )
+    assert compressor._assemble_planned_candidate(source, output, assets, (0,), None) == (1, 0)
+    with fitz.open(output) as document:
+        assert document[0].get_pixmap().pixel(220, 20) == before
+
+
+def test_selected_figure_cannot_flatten_protected_stamp(tmp_path: Path) -> None:
+    source = tmp_path / "stamp.pdf"
+    output = tmp_path / "compressed.pdf"
+    make_matte_stamp_pdf(source, with_photo=False)
+    with pytest.raises(NoCompressibleImagesError, match="特殊透明蒙版"):
+        compress_pdf(
+            source, output, 1, selected_image_xrefs=set(),
+            selected_vector_pages=set(),
+            selected_figure_regions={0: [(200, 0, 400, 200)]},
+        )
+    assert not output.exists()
+
+
+def test_color_key_and_stencil_images_are_preserved() -> None:
+    document = fitz.open()
+    page = document.new_page()
+    image = Image.new("RGB", (10, 10), "black")
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    xref = page.insert_image(fitz.Rect(0, 0, 50, 50), stream=buffer.getvalue())
+    document.xref_set_key(xref, "Mask", "[0 0 0 0 0 0]")
+    assert compressor._image_requires_original(document, xref, 0)
+    document.xref_set_key(xref, "Mask", "null")
+    document.xref_set_key(xref, "ImageMask", "true")
+    assert compressor._image_requires_original(document, xref, 0)
+    document.close()
+
+
+def test_regular_soft_mask_remains_compressible_and_transparent(tmp_path: Path) -> None:
+    source = tmp_path / "soft-mask.pdf"
+    output = tmp_path / "soft-mask-output.pdf"
+    image = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+    for y in range(25, 75):
+        for x in range(25, 75):
+            image.putpixel((x, y), (200, 0, 0, 128))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    with fitz.open() as document:
+        page = document.new_page(width=100, height=100)
+        page.draw_rect(page.rect, color=None, fill=(0, 1, 0))
+        xref = page.insert_image(page.rect, stream=buffer.getvalue())
+        smask = page.get_images()[0][1]
+        assert not compressor._image_requires_original(document, xref, smask)
+        document.save(source)
+    with fitz.open(source) as document:
+        locations = compressor._collect_images(document)
+        original = document[0].get_pixmap()
+        expected = (original.pixel(10, 10), original.pixel(50, 50))
+    processed, _, _ = compressor._compress_candidate(
+        source, output, locations, [], {}, False, 0.5, 80, 180, 1, 1, None, None
+    )
+    assert processed == 1
+    with fitz.open(output) as document:
+        result = document[0].get_pixmap()
+        assert result.pixel(10, 10) == expected[0]
+        assert result.pixel(50, 50) == expected[1]
 
 
 def test_results_section_detection_and_page_range_parser(tmp_path: Path) -> None:

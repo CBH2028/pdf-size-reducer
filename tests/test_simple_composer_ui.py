@@ -73,6 +73,35 @@ def test_default_has_only_simple_actions(sources, factory):
     assert dialog.simple.documents.count() == 3
 
 
+def test_composer_window_fits_screen_and_keeps_save_visible(app, factory):
+    dialog = factory()
+    assert dialog.windowFlags() & Qt.WindowType.WindowMinimizeButtonHint
+    assert dialog.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+    assert dialog.screen().availableGeometry().contains(dialog.frameGeometry())
+    dialog.resize(640, 450)
+    app.processEvents()
+    for advanced in (False, True, False):
+        dialog.set_advanced(advanced)
+        app.processEvents()
+        assert dialog.size().width() == 640
+        assert dialog.size().height() == 450
+        button = dialog.save_button if advanced else dialog.simple.save_button
+        assert button.isVisible()
+        assert dialog.rect().contains(button.mapTo(dialog, button.rect().topLeft()))
+        assert dialog.rect().contains(button.mapTo(dialog, button.rect().bottomRight()))
+
+    dialog.showMaximized()
+    app.processEvents()
+    assert dialog.isMaximized()
+    dialog.showNormal()
+    app.processEvents()
+    dialog.showMinimized()
+    app.processEvents()
+    assert dialog.isMinimized()
+    dialog.showNormal()
+    app.processEvents()
+
+
 @pytest.mark.parametrize("position", [0, 1, 3])
 def test_insert_page_at_flat_position(sources, factory, position):
     dialog = factory(sources)

@@ -12,10 +12,11 @@ from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QHBoxLayout,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMessageBox,
-    QPushButton, QVBoxLayout,
+    QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from compressor import CompressionError, PDFSourceState, format_bytes, get_pdf_source_state
+from dialog_window import configure_window, fit_initial_window
 from qt_dispatch import GuiJobReceiver
 
 
@@ -120,6 +121,7 @@ class MergeFileList(QListWidget):
 class MergeDialog(QDialog):
     def __init__(self, parent, initial_paths, protected_paths, worker_factory):
         super().__init__(parent)
+        configure_window(self)
         self.worker_factory = worker_factory
         self.protected_paths = {Path(path).resolve() for path in protected_paths}
         self.thread = self.worker = None
@@ -133,10 +135,18 @@ class MergeDialog(QDialog):
         self._output_custom = False
         self.setWindowTitle("合并 PDF · 整理顺序后一步保存")
         self.resize(900, 700)
-        self.setMinimumSize(740, 580)
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
+        self.setMinimumSize(560, 420)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(20, 18, 20, 18)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        body = QWidget()
+        root = QVBoxLayout(body)
+        root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
+        scroll.setWidget(body)
+        outer.addWidget(scroll, 1)
         title = QLabel("按你的顺序，合成一份 PDF")
         title.setProperty("title", True)
         root.addWidget(title)
@@ -214,20 +224,24 @@ class MergeDialog(QDialog):
         self.merge_button.setObjectName("mergeConfirmButton")
         self.merge_button.clicked.connect(self._validate_and_accept)
         buttons.addWidget(self.merge_button)
-        root.addLayout(buttons)
+        outer.addLayout(buttons)
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
         self.merge_button.setDefault(True)
         self.setStyleSheet("""
             QListWidget { background: white; border: 1px solid #E4E5EC; border-radius: 12px; padding: 6px; font-size: 12px; }
             QListWidget::item { padding: 9px 8px; border-radius: 7px; }
-            QListWidget::item:selected { background: #ECEAFF; color: #18181B; }
-            QPushButton#mergeConfirmButton { color: white; background: #635BFF; border: none; padding: 9px 18px; font-weight: 700; }
-            QPushButton#mergeConfirmButton:disabled { background: #CBC9E2; color: white; }
+            QListWidget::item:selected { background: #E5F1FF; color: #18181B; }
+            QPushButton#mergeConfirmButton { color: white; background: #007AFF; border: none; padding: 9px 18px; font-weight: 700; }
+            QPushButton#mergeConfirmButton:disabled { background: #C4D7EE; color: white; }
         """)
         self.add_paths(initial_paths or [])
         self._history.clear()
         self._update_controls()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        fit_initial_window(self)
 
     def source_paths(self):
         return [Path(self.file_list.item(row).data(Qt.ItemDataRole.UserRole)) for row in range(self.file_list.count())]

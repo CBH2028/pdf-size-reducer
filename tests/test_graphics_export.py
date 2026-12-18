@@ -366,6 +366,52 @@ def test_export_action_tracks_selection_and_rejects_empty_selection(
     qt_app_instance.processEvents()
 
 
+def test_main_window_adapts_to_small_width_without_losing_settings():
+    from PySide6.QtWidgets import QApplication
+    import qt_app
+    app = QApplication.instance() or QApplication([])
+    window = qt_app.MainWindow()
+    window.show()
+    app.processEvents()
+    window.setMinimumSize(500, 400)
+    window.target_edit.setText("12")
+    window.resize(700, 550)
+    app.processEvents()
+    assert window._using_responsive_tabs
+    assert window._responsive_tabs.count() == 2
+    window._responsive_tabs.setCurrentWidget(window._preview_panel)
+    app.processEvents()
+    assert window._preview_panel.isVisible()
+    window.resize(1000, 700)
+    app.processEvents()
+    assert not window._using_responsive_tabs
+    assert window._sidebar_shell.isVisible()
+    assert window._preview_panel.isVisible()
+    assert window.target_edit.text() == "12"
+    window.close()
+
+
+def test_secondary_graphics_actions_are_available_on_demand():
+    from PySide6.QtWidgets import QApplication
+    import qt_app
+    app = QApplication.instance() or QApplication([])
+    window = qt_app.MainWindow()
+    window.show()
+    app.processEvents()
+    if window._using_responsive_tabs:
+        window._responsive_tabs.setCurrentWidget(window._preview_panel)
+        app.processEvents()
+    assert not window.more_tools.isVisible()
+    window.more_tools_button.click()
+    app.processEvents()
+    assert window.more_tools.isVisible()
+    assert window.figures_button.isVisible()
+    assert window.export_graphics_button.isVisible()
+    window.more_tools_button.click()
+    assert not window.more_tools.isVisible()
+    window.close()
+
+
 def test_format_dialog_uses_checkboxes_and_requires_one_selection(
     qt_app_instance,
 ) -> None:

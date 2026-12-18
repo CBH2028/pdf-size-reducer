@@ -69,6 +69,32 @@ def select_rows(dialog, rows):
         dialog.file_list.item(row).setSelected(True)
 
 
+def test_merge_window_fits_screen_and_keeps_confirm_visible(app, dialog_factory):
+    from PySide6.QtCore import Qt
+    dialog = dialog_factory()
+    dialog.show()
+    app.processEvents()
+    assert dialog.windowFlags() & Qt.WindowType.WindowMinimizeButtonHint
+    assert dialog.windowFlags() & Qt.WindowType.WindowMaximizeButtonHint
+    assert dialog.screen().availableGeometry().contains(dialog.frameGeometry())
+    dialog.resize(640, 450)
+    app.processEvents()
+    button = dialog.merge_button
+    assert button.isVisible()
+    assert dialog.rect().contains(button.mapTo(dialog, button.rect().topLeft()))
+    assert dialog.rect().contains(button.mapTo(dialog, button.rect().bottomRight()))
+    dialog.showMaximized()
+    app.processEvents()
+    assert dialog.isMaximized()
+    dialog.showNormal()
+    app.processEvents()
+    dialog.showMinimized()
+    app.processEvents()
+    assert dialog.isMinimized()
+    dialog.showNormal()
+    app.processEvents()
+
+
 @pytest.mark.parametrize("rows,offset,expected", [
     ([1, 2], -1, [1, 2, 0, 3, 4]),
     ([1, 2], 1, [0, 3, 1, 2, 4]),

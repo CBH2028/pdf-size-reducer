@@ -36,7 +36,7 @@ class PageModel(QAbstractListModel):
         if ref is None:
             return None
         if role == Qt.ItemDataRole.DisplayRole:
-            return f"第 {index.row() + 1} 页"
+            return f"第 {index.row() + 1} 页" + (" · 已增强" if ref.enhancement else "")
         if role == Qt.ItemDataRole.ToolTipRole:
             return f"{ref.source.name} · 原第 {ref.index + 1} 页\n拖动插入 / 排序；双击放大" + ("；Delete 移出成品" if self.output else "")
         if role == Qt.ItemDataRole.DecorationRole:
@@ -75,8 +75,8 @@ class PageDelegate(QStyledItemDelegate):
         rect = option.rect.adjusted(5, 5, -5, -5)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
-        painter.setPen(QPen(QColor("#635BFF" if selected else "#DFE3EC"), 2 if selected else 1))
-        painter.setBrush(QColor("#F0EEFF" if selected else "#FFFFFF"))
+        painter.setPen(QPen(QColor("#007AFF" if selected else "#DFE3EC"), 2 if selected else 1))
+        painter.setBrush(QColor("#EAF3FF" if selected else "#FFFFFF"))
         painter.drawRoundedRect(rect, 9, 9)
         image_rect = rect.adjusted(10, 10, -10, -48)
         icon = index.data(Qt.ItemDataRole.DecorationRole)
@@ -266,7 +266,7 @@ class DragPageView(QListView):
             row = min(self.drop_at, self.pages.count - 1)
             rect = self.visualRect(self.pages.index(row))
             x = rect.left() + 2 if self.drop_at < self.pages.count else rect.right() - 2
-            painter.setPen(QPen(QColor("#635BFF"), 4))
+            painter.setPen(QPen(QColor("#007AFF"), 4))
             painter.drawLine(x, rect.top() + 8, x, rect.bottom() - 8)
         painter.end()
 
@@ -298,6 +298,17 @@ class DragPageView(QListView):
 
     def contextMenuEvent(self, event):
         menu = QMenu(self)
+        index = self.indexAt(event.pos())
+        if index.isValid():
+            ref = self.pages.ref(index.row())
+            if self.output:
+                uid = self.pages.entries[index.row()][0]
+                menu.addAction("增强扫描页…", lambda: self.owner.enhance_composition_page(uid=uid))
+                if ref.enhancement:
+                    menu.addAction("恢复原页面", lambda: self.owner.restore_composition_page(uid))
+            else:
+                menu.addAction("增强此页并加入成品…", lambda: self.owner.enhance_composition_page(ref=ref))
+            menu.addSeparator()
         menu.addAction("撤销  Ctrl+Z", self.owner.undo).setEnabled(bool(self.owner.plan.history))
         menu.addAction("重做  Ctrl+Shift+Z", self.owner.redo).setEnabled(bool(self.owner.plan.future))
         if self.output:
@@ -317,7 +328,7 @@ class SimpleCompositionView(QWidget):
             self.shortcuts.append(shortcut)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        hint = QLabel("把右边的页面拖到左边，放开就插入；拖动左边的页面，就能调整顺序。")
+        hint = QLabel("把右边的页面拖到左边插入，拖动左边的页面调整顺序。右键页面可增强扫描页或恢复原页。")
         hint.setWordWrap(True)
         layout.addWidget(hint)
         splitter = QSplitter(Qt.Orientation.Horizontal)
